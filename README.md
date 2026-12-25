@@ -35,7 +35,7 @@ or `VideoFrame_to_rgba` converts them on the CPU.
 In an app made with `ui new`:
 
 ```bash
-eskiuc add video --git https://github.com/eskiu-packages/video --rev v0.1.4
+eskiuc add video --git https://github.com/eskiu-packages/video --rev v0.1.5
 ```
 
 ## Use it
