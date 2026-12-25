@@ -362,6 +362,7 @@ bool video_frame_read(*int64 info, *VideoFrame out) {
 // The latest render's frame handler, its options and the player it reads, kept in the hook's
 // slot.
 struct VideoFrameHandler {
+    bool on;
     fn(*VideoFrame)->void handler;
     VideoFrameOptions options;
     *VideoPlayer player;
@@ -381,6 +382,20 @@ void video_deliver_frame(int id, fn(*VideoFrame)->void handler) {
     video_native_frame_release(id);
 }
 
+// One more reader of `player`'s frames, at `options`' size.
+void video_frames_ask(*VideoPlayer player, VideoFrameOptions options) {
+    player.frame_users++;
+    player.frame_width = options.max_width;
+    player.frame_height = options.max_height;
+    if (player.id != 0) { video_native_frames(player.id, 1, options.max_width, options.max_height); }
+}
+
+// One reader less: the last one turns the frames off.
+void video_frames_drop(*VideoPlayer player) {
+    player.frame_users--;
+    if (player.frame_users == 0 && player.id != 0) { video_native_frames(player.id, 0, 0, 0); }
+}
+
 // `on_frame` gets `player`'s decoded frames while the scope is mounted, on the UI thread,
 // as the video plays (paused, no new ones come); the frame and its planes are borrowed for
 // the call (convert or copy what you keep). A frame that arrives while it runs replaces the
@@ -396,6 +411,11 @@ void use_video_frames(*VideoPlayer player, VideoFrameOptions options, escaping f
         slot.dispose = void() { video_release_frame_handler(held.handler); free(held); };
     } else { video_release_frame_handler(held.handler); }
     held.handler = on_frame;
+    if (held.on && held.player != player) {
+        video_frames_drop(held.player);
+        held.options = options;
+        video_frames_ask(player, options);
+    }
     held.player = player;
     if (held.options.max_width != options.max_width || held.options.max_height != options.max_height) {
         player.frame_width = options.max_width;
@@ -411,15 +431,11 @@ void use_video_frames(*VideoPlayer player, VideoFrameOptions options, escaping f
         }
     });
     use_mount(void() {
-        held.player.frame_users++;
-        held.player.frame_width = held.options.max_width;
-        held.player.frame_height = held.options.max_height;
-        if (held.player.id != 0) {
-            video_native_frames(held.player.id, 1, held.options.max_width, held.options.max_height);
-        }
+        held.on = true;
+        video_frames_ask(held.player, held.options);
     }, void() {
-        held.player.frame_users--;
-        if (held.player.frame_users == 0 && held.player.id != 0) { video_native_frames(held.player.id, 0, 0, 0); }
+        held.on = false;
+        video_frames_drop(held.player);
     });
 }
 

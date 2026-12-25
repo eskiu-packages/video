@@ -3,6 +3,16 @@
 All notable changes to this package are documented in this file. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `use_video_frames` given another player turns the first one's frames off and the new one's on.
+- Web: asking for frames again with another size no longer adds one more loop per picture.
+- Android: a VideoView that moves to another place in the tree keeps its picture; a `rate` back to
+  1 while paused is applied; a seek before the video is ready is made when it is; a frame lent to
+  a handler stays readable when its player closes or changes size.
+
 ## [0.1.5] - 2026-12-24
 
 ### Changed

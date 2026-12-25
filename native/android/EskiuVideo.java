@@ -34,6 +34,8 @@ import org.eskiu.ui.UiActivity;
 
 public final class EskiuVideo {
     static final HashMap<Integer, Player> players = new HashMap<>();
+    // Players closed while one of their frames was lent, until the loan ends.
+    static final HashMap<Integer, Player> leaving = new HashMap<>();
     static int nextId = 1;
     static final Handler main = new Handler(Looper.getMainLooper());
     // Guards a view's surface while the video thread draws a frame into it (the main thread
@@ -68,6 +70,10 @@ public final class EskiuVideo {
         final MediaPlayer media = new MediaPlayer();
         boolean prepared, wantsPlay, loop, muted, ended, closed;
         float volume = 1, rate = 1;
+        // The speed the MediaPlayer has (it keeps it across a pause), and a seek asked for
+        // before it was ready, in seconds (-1 for none).
+        float speed = 1;
+        double startAt = -1;
         int width, height, rotation, matrix;
         boolean fullRange;
         Surface viewSurface;
@@ -77,6 +83,9 @@ public final class EskiuVideo {
         // acquire, guarded by `lock`.
         boolean framesOn;
         ImageReader reader;
+        // Readers replaced while an image of theirs was lent: closing them frees its planes, so
+        // they wait for the loan to end.
+        final java.util.ArrayList<ImageReader> retired = new java.util.ArrayList<>();
         HandlerThread thread;
         final Object lock = new Object();
         Image latest, lent;
@@ -157,7 +166,22 @@ public final class EskiuVideo {
             boolean turned = rotation == 90 || rotation == 270;
             emit(id, "ready " + Math.max(0, duration) + " " + (turned ? height : width) + " " + (turned ? width : height));
             if (screen != null) screen.layoutPicture();
+            if (startAt >= 0) { seek(startAt); startAt = -1; }
             if (wantsPlay) play();
+        }
+
+        void seek(double seconds) {
+            ended = false;
+            long ms = (long)(seconds * 1000);
+            if (Build.VERSION.SDK_INT >= 26) media.seekTo(ms, MediaPlayer.SEEK_CLOSEST);
+            else media.seekTo((int)ms);
+        }
+
+        // Setting the speed starts playback, so it is set only while playing.
+        void applySpeed() {
+            if (rate <= 0 || rate == speed) return;
+            try { media.setPlaybackParams(new PlaybackParams().setSpeed(rate)); speed = rate; }
+            catch (IllegalArgumentException | IllegalStateException error) { /* the device refuses that speed */ }
         }
 
         void apply() {
@@ -171,11 +195,7 @@ public final class EskiuVideo {
             if (!prepared) return;
             ended = false;
             media.start();
-            // Setting the speed starts playback, so it is set only while playing.
-            if (rate > 0 && rate != 1) {
-                try { media.setPlaybackParams(new PlaybackParams().setSpeed(rate)); }
-                catch (IllegalArgumentException | IllegalStateException error) { /* the device refuses that speed */ }
-            }
+            applySpeed();
             emit(id, "playing");
         }
 
@@ -277,19 +297,22 @@ public final class EskiuVideo {
         void closeReader() {
             if (reader == null) return;
             ImageReader old = reader;
+            boolean borrowed;
             synchronized (lock) {
+                borrowed = lent != null;
+                if (borrowed) retired.add(old);
                 reader = null;
                 if (latest != null && latest != lent) latest.close();
                 latest = null;
                 posted = false;
             }
-            old.close();
+            if (!borrowed) old.close();
         }
 
         void close() {
             closed = true;
             framesOn = false;
-            frameRelease();
+            if (lent != null) leaving.put(id, this);
             closeReader();
             if (thread != null) { thread.quitSafely(); thread = null; }
             media.release();
@@ -343,6 +366,8 @@ public final class EskiuVideo {
             synchronized (lock) {
                 if (lent != null && lent != latest) lent.close();
                 lent = null;
+                for (ImageReader old : retired) old.close();
+                retired.clear();
             }
         }
     }
@@ -374,11 +399,9 @@ public final class EskiuVideo {
 
     public static void seek(int id, double seconds) {
         Player p = player(id);
-        if (p == null || !p.prepared) return;
-        p.ended = false;
-        long ms = (long)(seconds * 1000);
-        if (Build.VERSION.SDK_INT >= 26) p.media.seekTo(ms, MediaPlayer.SEEK_CLOSEST);
-        else p.media.seekTo((int)ms);
+        if (p == null) return;
+        if (p.prepared) p.seek(seconds);
+        else p.startAt = Math.max(0, seconds);
     }
 
     public static void set(int id, boolean loop, boolean muted, float volume, float rate) {
@@ -390,15 +413,13 @@ public final class EskiuVideo {
         p.rate = rate;
         if (!p.prepared) return;
         p.apply();
-        if (p.media.isPlaying() && rate > 0) {
-            try { p.media.setPlaybackParams(new PlaybackParams().setSpeed(rate)); }
-            catch (IllegalArgumentException | IllegalStateException error) { /* refused */ }
-        }
+        if (p.media.isPlaying()) p.applySpeed();
     }
 
     public static double position(int id) {
         Player p = player(id);
-        if (p == null || !p.prepared) return 0;
+        if (p == null) return 0;
+        if (!p.prepared) return Math.max(0, p.startAt);
         return p.media.getCurrentPosition() / 1000.0;
     }
 
@@ -417,6 +438,7 @@ public final class EskiuVideo {
 
     public static void frameRelease(int id) {
         Player p = player(id);
+        if (p == null) p = leaving.remove(id);
         if (p != null) p.frameRelease();
     }
 
@@ -436,10 +458,26 @@ public final class EskiuVideo {
         void show(int id) {
             Player next = player(id);
             if (next == player) return;
-            if (player != null) { synchronized (viewLock) { player.viewSurface = null; } player.screen = null; player.route(); }
+            leave();
             player = next;
-            if (player != null) { player.screen = this; player.viewSurface = surface; player.route(); }
+            enter();
+        }
+
+        // The player's picture comes here; from another view, when it had one.
+        private void enter() {
+            if (player == null || player.closed) return;
+            player.screen = this;
+            synchronized (viewLock) { player.viewSurface = surface; }
+            player.route();
             layoutPicture();
+        }
+
+        // The player draws here no more, unless another view already took it.
+        private void leave() {
+            if (player == null || player.screen != this) return;
+            synchronized (viewLock) { player.viewSurface = null; }
+            player.screen = null;
+            player.route();
         }
 
         // A surface a canvas drew into stays connected to it: the MediaPlayer gets a new one.
@@ -449,7 +487,7 @@ public final class EskiuVideo {
                 if (surface != null) surface.release();
                 surface = texture != null ? new Surface(texture) : null;
                 canvasUsed = false;
-                if (player != null) player.viewSurface = surface;
+                if (player != null && player.screen == this) player.viewSurface = surface;
             }
         }
 
@@ -470,12 +508,11 @@ public final class EskiuVideo {
 
         @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
             surface = new Surface(texture);
-            if (player != null) { player.viewSurface = surface; player.route(); }
-            layoutPicture();
+            if (player != null && player.screen == this) enter();
         }
         @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) { layoutPicture(); }
         @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
-            if (player != null) { synchronized (viewLock) { player.viewSurface = null; } player.route(); }
+            if (player != null && player.screen == this) { synchronized (viewLock) { player.viewSurface = null; } player.route(); }
             synchronized (viewLock) {
                 if (surface != null) { surface.release(); surface = null; }
                 canvasUsed = false;
@@ -485,8 +522,14 @@ public final class EskiuVideo {
         @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
 
         @Override protected void onDetachedFromWindow() {
-            if (player != null) { synchronized (viewLock) { player.viewSurface = null; } player.screen = null; player.route(); player = null; }
+            leave();
             super.onDetachedFromWindow();
+        }
+
+        // Moved to another place in the tree (detached, then attached): the player again.
+        @Override protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            if (player != null && player.screen == null) enter();
         }
     }
 }

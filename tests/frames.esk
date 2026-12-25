@@ -30,6 +30,7 @@ double video_native_position(int id) { return 0.0; }
 
 int frames_id;
 int frames_on = -1;
+int[16] on_of;
 int asked_width;
 int asked_height;
 int frame_calls;
@@ -43,6 +44,7 @@ void video_native_frames(int id, int on, int max_width, int max_height) {
     frame_calls++;
     frames_id = id;
     frames_on = on;
+    on_of[id] = on;
     asked_width = max_width;
     asked_height = max_height;
 }
@@ -348,10 +350,42 @@ void hook() {
     cap.free();
 }
 
+// One hook that reads one player, then another of the same scope.
+void Pair() {
+    Scope("Pair", Key{}) {
+        *VideoPlayer a = use_video("a.mp4", VideoOptions{});
+        *VideoPlayer b = use_video("b.mp4", VideoOptions{});
+        use_video_frames(which.get() == 0 ? a : b, VideoFrameOptions{}, void(*VideoFrame frame) { seen++; });
+    }
+}
+
+void change_player() {
+    Ui runtime;
+    ui_init(&runtime, void(*uint8 data, int len) { ui_complete(ui.sequence); });
+    mounted = signal_new<int>(1);
+    which = signal_new<int>(0);
+    int first = next_id;
+    ui_mount() {
+        if (mounted.get() > 0) { Pair(); }
+    }
+    ui_frame();
+    check(on_of[first] == 1 && on_of[first + 1] == 0, "the first player's frames are on");
+    which.set(1);
+    ui_frame();
+    check(on_of[first] == 0 && on_of[first + 1] == 1, "with another player, its frames are on and the first's off");
+    mounted.set(0);
+    ui_frame();
+    check(on_of[first] == 0 && on_of[first + 1] == 0, "unmounted, both are off");
+    ui_shutdown();
+    mounted.free();
+    which.free();
+}
+
 int main() {
     conversion();
     layouts();
     hook();
+    change_player();
     printf("PASS frames\n");
     return 0;
 }

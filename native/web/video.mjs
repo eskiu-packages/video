@@ -22,16 +22,18 @@ export function setup(ui) {
 
   const emit = (id, what) => ui.emit('video', `${id} ${what}`);
 
-  // Watches each new picture of a player whose frames are on.
+  // Watches each new picture of a player whose frames are on. Asked again (another size), the
+  // watch before ends.
   const watch = p => {
     const video = p.video;
+    const mine = ++p.frames.watch;
     const next = () => {
-      if (!p.frames.on || p.closed) return;
+      if (!p.frames.on || p.closed || mine !== p.frames.watch) return;
       if (video.requestVideoFrameCallback) p.frames.handle = video.requestVideoFrameCallback(seen);
       else p.frames.handle = requestAnimationFrame(() => seen(0, {mediaTime: video.currentTime}));
     };
     const seen = (now, meta) => {
-      if (!p.frames.on || p.closed) return;
+      if (!p.frames.on || p.closed || mine !== p.frames.watch) return;
       if (video.readyState >= 2 && meta.mediaTime !== p.frames.last) {
         p.frames.last = meta.mediaTime;
         p.frames.time = meta.mediaTime;
@@ -57,7 +59,7 @@ export function setup(ui) {
       video.playbackRate = rate > 0 ? rate : 1;
       Object.assign(video.style, {width: '100%', height: '100%', objectFit: 'contain', background: '#000', display: 'block'});
       const p = {id, video, wantsPlay: autoplay, closed: false,
-                 frames: {on: false, width: 0, height: 0, handle: 0, posted: false, last: -1, time: 0, canvas: null}};
+                 frames: {on: false, watch: 0, width: 0, height: 0, handle: 0, posted: false, last: -1, time: 0, canvas: null}};
       players.set(id, p);
       video.addEventListener('loadedmetadata', () => {
         const ms = isFinite(video.duration) ? Math.round(video.duration * 1000) : 0;

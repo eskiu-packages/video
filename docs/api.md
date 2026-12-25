@@ -298,6 +298,7 @@ pixels), so a handler never reads outside a buffer.
 
 ```eskiu
 struct VideoFrameHandler {
+    bool on;
     fn(*VideoFrame)->void handler;
     VideoFrameOptions options;
     *VideoPlayer player;
@@ -324,6 +325,22 @@ void video_deliver_frame(int id, fn(*VideoFrame)->void handler)
 
 Borrows the player's latest frame from the platform, hands it to `handler` and gives it
 back.
+
+### video_frames_ask
+
+```eskiu
+void video_frames_ask(*VideoPlayer player, VideoFrameOptions options)
+```
+
+One more reader of `player`'s frames, at `options`' size.
+
+### video_frames_drop
+
+```eskiu
+void video_frames_drop(*VideoPlayer player)
+```
+
+One reader less: the last one turns the frames off.
 
 ### use_video_frames
 
