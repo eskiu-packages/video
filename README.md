@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://github.com/eskiu-packages/video/actions/workflows/ci.yml"><img src="https://github.com/eskiu-packages/video/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/version-0.1.4-6448d4" alt="Version 0.1.4">
+  <img src="https://img.shields.io/badge/version-0.1.6-6448d4" alt="Version 0.1.6">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
 </p>
 
@@ -35,7 +35,7 @@ or `VideoFrame_to_rgba` converts them on the CPU.
 In an app made with `ui new`:
 
 ```bash
-eskiuc add video --git https://github.com/eskiu-packages/video --rev v0.1.5
+eskiuc add video --git https://github.com/eskiu-packages/video --rev v0.1.6
 ```
 
 ## Use it
