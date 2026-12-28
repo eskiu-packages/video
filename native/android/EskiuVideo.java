@@ -5,6 +5,8 @@
 // Eskiu calls these methods on the UI thread, where the players live.
 package org.eskiu.video;
 
+import android.app.Activity;
+import android.app.Application;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -14,6 +16,7 @@ import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.MediaFormat;
@@ -22,6 +25,7 @@ import android.media.MediaPlayer;
 import android.media.PlaybackParams;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -62,6 +66,74 @@ public final class EskiuVideo {
         });
     }
 
+    // --- the background and other apps' sound ---
+
+    private static boolean watching;
+    private static AudioManager audio;
+    private static boolean focused;
+    // Another app has the sound for a moment (a call): the focus is kept to hear it is back.
+    private static boolean waiting;
+
+    // Pauses what plays while the app is in the background, as iOS does, and plays it again
+    // when the app comes back.
+    private static void watch() {
+        Activity activity = UiActivity.current();
+        if (watching || activity == null) return;
+        watching = true;
+        activity.getApplication().registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override public void onActivityStopped(Activity a) {
+                if (a == UiActivity.current() && !a.isChangingConfigurations()) hold(true);
+            }
+            @Override public void onActivityStarted(Activity a) { release(); }
+            @Override public void onActivityCreated(Activity a, Bundle state) {}
+            @Override public void onActivityResumed(Activity a) {}
+            @Override public void onActivityPaused(Activity a) {}
+            @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
+            @Override public void onActivityDestroyed(Activity a) {}
+        });
+    }
+
+    // Pauses the players that play, to go on in release; only those with sound when !all.
+    static void hold(boolean all) {
+        for (Player p : players.values()) {
+            if (!p.wantsPlay || (!all && !p.audible())) continue;
+            p.pause(true);
+        }
+    }
+
+    static void release() {
+        waiting = false;
+        for (Player p : players.values()) if (p.held) p.play();
+    }
+
+    private static final AudioManager.OnAudioFocusChangeListener onFocus = change -> {
+        if (change == AudioManager.AUDIOFOCUS_GAIN) release();
+        else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) { waiting = true; hold(false); }
+        else if (change == AudioManager.AUDIOFOCUS_LOSS) {
+            focused = false;
+            waiting = false;
+            for (Player p : players.values()) if (p.audible()) p.pause();
+        }
+    };
+
+    // Asks for the sound while a player with sound plays (other apps' music stops, a call
+    // pauses the video), and gives it back when none does.
+    @SuppressWarnings("deprecation")
+    static void focus() {
+        boolean want = false;
+        for (Player p : players.values()) if ((p.wantsPlay || (waiting && p.held)) && p.audible()) want = true;
+        if (want == focused) return;
+        if (audio == null) {
+            Context context = UiActivity.current();
+            if (context == null) return;
+            audio = (AudioManager)context.getApplicationContext().getSystemService(Context.AUDIO_SERVICE);
+            if (audio == null) return;
+        }
+        focused = want;
+        if (want) audio.requestAudioFocus(onFocus, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+        else audio.abandonAudioFocus(onFocus);
+    }
+
     static void emit(int id, String what) { UiActivity.emit("video", id + " " + what); }
 
     // One video: the MediaPlayer, what Eskiu asked for, and the frames' reader.
@@ -70,6 +142,8 @@ public final class EskiuVideo {
         final MediaPlayer media = new MediaPlayer();
         boolean prepared, wantsPlay, loop, muted, ended, closed;
         float volume = 1, rate = 1;
+        // Paused by the background or another app's sound, to go on after (hold, release).
+        boolean held;
         // The speed the MediaPlayer has (it keeps it across a pause), and a seek asked for
         // before it was ready, in seconds (-1 for none).
         float speed = 1;
@@ -101,11 +175,13 @@ public final class EskiuVideo {
 
         Player(int id) { this.id = id; }
 
+        boolean audible() { return !muted && volume > 0; }
+
         void open(String source) {
             media.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build());
             media.setOnPreparedListener(mp -> prepared());
-            media.setOnCompletionListener(mp -> { if (!loop) { ended = true; wantsPlay = false; emit(id, "ended"); } });
+            media.setOnCompletionListener(mp -> { if (!loop) { ended = true; wantsPlay = false; focus(); emit(id, "ended"); } });
             media.setOnErrorListener((mp, what, extra) -> { emit(id, "failed the player stopped (" + what + ", " + extra + ")"); return true; });
             media.setOnVideoSizeChangedListener((mp, w, h) -> { if (w > 0 && h > 0) { width = w; height = h; route(); if (screen != null) screen.layoutPicture(); } });
             // The rotation and the color description come from the container, read on a
@@ -192,17 +268,24 @@ public final class EskiuVideo {
 
         void play() {
             wantsPlay = true;
+            held = false;
             if (!prepared) return;
+            focus();
             ended = false;
             media.start();
             applySpeed();
             emit(id, "playing");
         }
 
-        void pause() {
+        void pause() { pause(false); }
+
+        // hold: to go on later (EskiuVideo.release).
+        void pause(boolean hold) {
             wantsPlay = false;
+            held = hold;
             if (!prepared || !media.isPlaying()) return;
             media.pause();
+            focus();
             emit(id, "paused");
         }
 
@@ -228,7 +311,7 @@ public final class EskiuVideo {
             try { image = from.acquireLatestImage(); }
             catch (IllegalStateException error) { return; }
             if (image == null) return;
-            drawIntoView(image);
+            drawIntoView(image, from);
             boolean post;
             synchronized (lock) {
                 if (reader != from) { image.close(); return; }
@@ -243,8 +326,11 @@ public final class EskiuVideo {
         // Draws a frame into the VideoView showing this player, upright and stretched to its
         // surface (the view's transform gives the picture its aspect ratio), on the video
         // thread.
-        void drawIntoView(Image image) {
+        void drawIntoView(Image image, ImageReader from) {
             synchronized (viewLock) {
+                // Closing a reader frees its images' planes: closeReader waits for the frame being
+                // converted here, and a frame of a closed one is dropped.
+                synchronized (lock) { if (reader != from) return; }
                 Surface surface = viewSurface;
                 Screen view = screen;
                 if (surface == null || view == null || !surface.isValid()) return;
@@ -298,13 +384,16 @@ public final class EskiuVideo {
             if (reader == null) return;
             ImageReader old = reader;
             boolean borrowed;
-            synchronized (lock) {
-                borrowed = lent != null;
-                if (borrowed) retired.add(old);
-                reader = null;
-                if (latest != null && latest != lent) latest.close();
-                latest = null;
-                posted = false;
+            // viewLock: the video thread may be reading an image's planes in drawIntoView
+            synchronized (viewLock) {
+                synchronized (lock) {
+                    borrowed = lent != null;
+                    if (borrowed) retired.add(old);
+                    reader = null;
+                    if (latest != null && latest != lent) latest.close();
+                    latest = null;
+                    posted = false;
+                }
             }
             if (!borrowed) old.close();
         }
@@ -375,6 +464,7 @@ public final class EskiuVideo {
     static Player player(int id) { return players.get(id); }
 
     public static int open(String source, boolean autoplay, boolean loop, boolean muted, float volume, float rate) {
+        watch();
         Player p = new Player(nextId++);
         players.put(p.id, p);
         p.wantsPlay = autoplay;
@@ -391,6 +481,7 @@ public final class EskiuVideo {
         if (p == null) return;
         if (p.screen != null) p.screen.player = null;
         p.close();
+        focus();
     }
 
     public static void play(int id) { Player p = player(id); if (p != null) p.play(); }
@@ -413,6 +504,7 @@ public final class EskiuVideo {
         p.rate = rate;
         if (!p.prepared) return;
         p.apply();
+        focus();
         if (p.media.isPlaying()) p.applySpeed();
     }
 

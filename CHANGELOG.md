@@ -5,6 +5,17 @@ All notable changes to this package are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- Android: videos pause while the app is in the background and go on after, and a video with sound
+  asks for the audio focus, so it no longer plays over other apps or a call.
+- iOS: a muted video no longer stops the user's music.
+
+### Fixed
+
+- Android: changing the video while `use_video_frames` was on could close the app.
+- iOS before 17: a URL with spaces or accents opens.
+
 ## [0.1.6] - 2026-12-25
 
 ### Changed

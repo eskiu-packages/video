@@ -94,7 +94,10 @@ frame than the player drawing it itself.
 
 ## Sound
 
-The platform plays the sound with the picture. On iOS the first player sets the app's audio
-session to the playback category, so a video is heard with the ring switch on silent, as in
-video apps. On Android the player plays as media (`USAGE_MEDIA`). `muted` and `volume` set
+The platform plays the sound with the picture. On iOS the first player
+with sound sets the app's audio session to the playback category, so a video is heard with the
+ring switch on silent, as in video apps, and other apps' sound stops; muted videos leave it
+playing. On Android the player plays as media (`USAGE_MEDIA`) and asks for the audio focus while
+it has sound: other apps' music stops, and a call pauses the video until it ends. In the
+background videos pause, and go on when the app comes back. `muted` and `volume` set
 the player's own level, under the system's.
