@@ -194,14 +194,32 @@ static int trackRotation(CGAffineTransform t) {
 
 static EskiuVideoPlayer *lookup(int vid) { return players[@(vid)]; }
 
+// Video plays its sound with the ring switch on silent, as video apps do, and stops other apps'
+// sound. Until a video has sound (a silent background), the user's music goes on.
+static void setSession(BOOL sound) {
+    static BOOL sounding;
+    static BOOL made;
+    if (sounding || (made && !sound)) return;
+    made = YES;
+    sounding = sound;
+    [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback
+                                   withOptions:sound ? 0 : AVAudioSessionCategoryOptionMixWithOthers error:nil];
+}
+
 int video_native_open(const char *source, int autoplay, int loop, int muted, float volume, float rate) {
     if (!players) {
         players = [NSMutableDictionary new];
-        // Video plays its sound with the ring switch on silent, as video apps do.
-        [AVAudioSession.sharedInstance setCategory:AVAudioSessionCategoryPlayback error:nil];
     }
+    setSession(muted == 0 && volume > 0);
     NSString *text = [NSString stringWithUTF8String:source ?: ""];
     NSURL *url = [text containsString:@"://"] ? [NSURL URLWithString:text] : [NSURL fileURLWithPath:text];
+    if (!url) {
+        // Before iOS 17 a URL with spaces or accents is none: encoded, it is.
+        NSMutableCharacterSet *legal = [NSCharacterSet.URLQueryAllowedCharacterSet mutableCopy];
+        [legal addCharactersInString:@"#%[]"];
+        NSString *encoded = [text stringByAddingPercentEncodingWithAllowedCharacters:legal];
+        url = encoded ? [NSURL URLWithString:encoded] : nil;
+    }
     EskiuVideoPlayer *p = [EskiuVideoPlayer new];
     p.vid = nextId++;
     players[@(p.vid)] = p;
@@ -248,6 +266,7 @@ void video_native_set(int vid, int loop, int muted, float volume, float rate) {
     EskiuVideoPlayer *p = lookup(vid);
     if (!p) return;
     p.loop = loop != 0;
+    if (!muted && volume > 0) setSession(YES);
     p.player.muted = muted != 0;
     p.player.volume = volume;
     p.rate = rate;
