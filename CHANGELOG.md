@@ -13,6 +13,7 @@ All notable changes to this package are documented in this file. The format is b
 
 ### Fixed
 
+- iOS: a live stream (HLS) gives its size; it could stay at 0.
 - Android: changing the video while `use_video_frames` was on could close the app.
 - iOS before 17: a URL with spaces or accents opens.
 

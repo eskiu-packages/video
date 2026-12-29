@@ -49,6 +49,13 @@ static int trackRotation(CGAffineTransform t) {
             self.ready = YES;
             [self described];
         }
+    } else if ([path isEqualToString:@"presentationSize"]) {
+        // A stream (HLS) tells its size only once it has a picture.
+        CGSize size = self.item.presentationSize;
+        if (!self.ready || self.natural.width > 0 || size.width <= 0 || size.height <= 0) return;
+        self.natural = size;
+        [self tell];
+        if (self.framesOn) [self startFrames];
     } else if ([path isEqualToString:@"timeControlStatus"]) {
         AVPlayerTimeControlStatus s = self.player.timeControlStatus;
         if (s == AVPlayerTimeControlStatusPlaying) { self.ended = NO; emit(self.vid, @"playing"); }
@@ -65,13 +72,17 @@ static int trackRotation(CGAffineTransform t) {
         size = track.naturalSize;
     }
     self.natural = size;
-    int w = (int)size.width, h = (int)size.height;
+    [self tell];
+    if (self.framesOn) [self startFrames];
+    if (self.wantsPlay) [self play];
+}
+// "ready" with the length and the size, upright.
+- (void)tell {
+    int w = (int)self.natural.width, h = (int)self.natural.height;
     if (self.rotation == 90 || self.rotation == 270) { int t = w; w = h; h = t; }
     CMTime duration = self.item.duration;
     long long ms = CMTIME_IS_NUMERIC(duration) && !CMTIME_IS_INDEFINITE(duration) ? (long long)(CMTimeGetSeconds(duration) * 1000.0) : 0;
     emit(self.vid, [NSString stringWithFormat:@"ready %lld %d %d", ms, w, h]);
-    if (self.framesOn) [self startFrames];
-    if (self.wantsPlay) [self play];
 }
 - (void)play {
     self.wantsPlay = YES;
@@ -185,6 +196,7 @@ static int trackRotation(CGAffineTransform t) {
     [self giveBack];
     [self.player pause];
     [self.item removeObserver:self forKeyPath:@"status"];
+    [self.item removeObserver:self forKeyPath:@"presentationSize"];
     [self.player removeObserver:self forKeyPath:@"timeControlStatus"];
     if (self.endObserver) [NSNotificationCenter.defaultCenter removeObserver:self.endObserver];
     self.endObserver = nil;
@@ -237,6 +249,7 @@ int video_native_open(const char *source, int autoplay, int loop, int muted, flo
     p.rate = rate;
     p.wantsPlay = autoplay != 0;
     [p.item addObserver:p forKeyPath:@"status" options:0 context:NULL];
+    [p.item addObserver:p forKeyPath:@"presentationSize" options:0 context:NULL];
     [p.player addObserver:p forKeyPath:@"timeControlStatus" options:0 context:NULL];
     __weak EskiuVideoPlayer *weak = p;
     p.endObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
